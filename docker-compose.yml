@@ -1,0 +1,170 @@
+services : 
+
+  mosquitto:
+   image : eclipse-mosquitto:2 
+   container_name : mosquitto 
+   ports : 
+    - "1883:1883"
+   volumes : 
+    - ./config/mqtt/mosquitto.conf:/mosquitto/config/mosquitto.conf
+    - mosquitto_data:/mosquitto/data
+   networks :
+    - iot_network 
+   restart: unless-stopped
+
+  kafka:
+    image: apache/kafka:4.1.1
+    container_name: kafka
+    ports:
+      - "9092:9092"
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093,EXTERNAL://:9094
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092,EXTERNAL://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT,EXTERNAL:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: "true"
+    volumes:
+      - kafka_data:/var/lib/kafka/data
+    networks:
+      - iot_network
+    restart: unless-stopped
+
+
+  mqtt_to_kafka:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: mqtt-to-kafka
+    command: python -m src.ingestion.mqtt_to_kafka
+    environment:
+      PYTHONUNBUFFERED: "1"
+      PYTHONPATH: /app
+      MQTT_HOST: mosquitto
+      MQTT_PORT: "1883"
+      MQTT_SUBSCRIBE_TOPIC: iot/machines/+/measurements
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      KAFKA_TOPIC: sensor-measurements
+    depends_on:
+      - mosquitto
+      - kafka
+    networks:
+      - iot_network
+    restart: unless-stopped
+    
+  sensor_simulator: 
+    build : 
+      context : .
+      dockerfile : Dockerfile
+    command : python -m src.main
+    container_name : industrial-sensor-simulator 
+    volumes : 
+      - ./src:/app/src
+      - ./config:/app/config
+    
+    environment : 
+      - PYTHONUNBUFFERED=1
+      - PYTHONPATH=/app
+      - MQTT_HOST=mosquitto
+      - MQTT_PORT=1883
+    
+    depends_on :
+      - mosquitto
+      - kafka
+    networks :
+      - iot_network
+    restart: unless-stopped
+
+  timescaledb:
+    image: timescale/timescaledb:2.24.0-pg17
+    container_name: timescaledb
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      TZ: UTC
+    ports:
+      # Reachable from the host for SQL clients and the dashboard app.
+      - "5432:5432"
+    volumes:
+      - timescaledb_data:/var/lib/postgresql/data
+      # Run in order on the first start only (empty volume).
+      - ./sql:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    networks:
+      - iot_network
+    restart: unless-stopped
+
+  spark_processing:
+    build:
+      context: .
+      dockerfile: Dockerfile.spark
+    container_name: spark-processing
+    command: python3 -m src.processing.traitement_kpi
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+      KAFKA_TOPIC: sensor-measurements
+      SPARK_CHECKPOINT_DIR: /app/spark/checkpoints
+      POSTGRES_HOST: timescaledb
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      # Streaming state: keeps the Kafka offsets and KPI windows across restarts.
+      - spark_checkpoints:/app/spark/checkpoints
+    depends_on:
+      kafka:
+        condition: service_started
+      timescaledb:
+        condition: service_healthy
+    networks:
+      - iot_network
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:12.3.0
+    container_name: grafana
+    ports:
+      - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD}
+      # Read by the datasource provisioning file.
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./config/grafana/datasources:/etc/grafana/provisioning/datasources:ro
+      - ./config/grafana/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./dashboard/grafana:/var/lib/grafana/dashboards:ro
+    depends_on:
+      timescaledb:
+        condition: service_healthy
+    networks:
+      - iot_network
+    restart: unless-stopped
+
+
+networks :
+  iot_network:
+    driver: bridge
+
+volumes:
+  mosquitto_data:
+  kafka_data:
+  timescaledb_data:
+  spark_checkpoints:
+  grafana_data:

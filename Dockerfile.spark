@@ -1,0 +1,24 @@
+FROM apache/spark:4.0.1-python3
+
+USER root
+
+WORKDIR /app
+
+ENV PYTHONUNBUFFERED=1 \
+    TZ=UTC \
+    PYTHONPATH=/app:/opt/spark/python:/opt/spark/python/lib/py4j-0.10.9.9-src.zip \
+    SPARK_IVY_DIR=/opt/spark/ivy
+
+COPY requirements-spark.txt .
+RUN pip install --no-cache-dir -r requirements-spark.txt
+
+# Download the Kafka connector at build time, so the container starts offline.
+COPY config/ ./config/
+RUN python3 -c "from pyspark.sql import SparkSession; from config.spark import spark_config as c; \
+b = SparkSession.builder.master('local[1]'); \
+[b.config(k, v) for k, v in c.spark_conf().items()]; b.getOrCreate().stop()"
+
+COPY src/ ./src/
+COPY tests/ ./tests/
+
+CMD ["python3", "-m", "src.processing.traitement_kpi"]

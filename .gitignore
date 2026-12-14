@@ -1,0 +1,8 @@
+
+# Spark streaming state
+spark/checkpoints/*
+!spark/checkpoints/.gitkeep
+
+# Secrets
+.env
+venv

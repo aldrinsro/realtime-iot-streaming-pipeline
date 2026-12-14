@@ -1,0 +1,5 @@
+# Python packages of the Spark processing image (Dockerfile.spark).
+# Kept apart from requirements.txt so the simulator and bridge images do not
+# carry them. pyspark itself comes with the apache/spark base image.
+psycopg[binary]>=3.2
+pytest>=8.0
