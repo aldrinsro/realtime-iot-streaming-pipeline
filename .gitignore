@@ -1,3 +1,8 @@
+# Python
+/venv
+__pycache__/
+*.pyc
+.pytest_cache/
 
 # Spark streaming state
 spark/checkpoints/*
@@ -5,4 +10,8 @@ spark/checkpoints/*
 
 # Secrets
 .env
-venv
+
+# Editors / OS
+.vscode/
+.idea/
+Thumbs.db
